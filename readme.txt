@@ -1,0 +1,1 @@
+pyinstaller --onefile --windowed --noconfirm --clean -n Berserk --add-data "assets:assets" --add-data "icons:icons" --add-data "themes:themes" --hidden-import fitz --hidden-import pandas --hidden-import numpy --hidden-import odfpy main.py
