@@ -20,13 +20,13 @@ mac and linux builds coming soon
 
 Build from source
 -----------------
-Install python 
-(https://www.python.org/downloads/)
-install dependencies
+**Install python** 
+https://www.python.org/downloads/
+**install dependencies**
 ```
 python -m pip install Pillow PyMuPDF pandas numpy odfpy pyinstaller
 ```
-build 
+**build**
 ```
 pyinstaller --onefile --windowed --noconfirm --clean -n Berserk --add-data "assets:assets" --add-data "icons:icons" --add-data "themes:themes" --add-data "export to TTS:export to TTS" --hidden-import fitz --hidden-import pandas --hidden-import numpy --hidden-import odfpy main.py
 ```
