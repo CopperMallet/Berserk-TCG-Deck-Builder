@@ -3,13 +3,21 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk
-import fitz            # PyMuPDF
-import pandas as pd
-import numpy as np
 import re
 import secrets
 import threading
+import webbrowser
+import gc
+# fitz (PyMuPDF), pandas and numpy are slow to import, so they are loaded by
+# _import_heavy() while the splash screen is showing
 SKIP_FIRST_ROWS = 2
+DISCORD_URL = "https://discord.com/invite/ex5sqFZXEP"
+CREDITS_TEXT = ("Developed by: goober.9503\n"
+                "Tools used: Sonnet 5.5, Inkling 2 mini\n"
+                "Artwork: Kentaro Miura\n"
+                "TTS mod: Sykres (massiveswordandcards)\n"
+                "Translation: Valeign, Sykres \n"
+                "Testing: JayGhor, gep")
 
 COLUMNS = ["CardNumber", "CardTitle", "Color", "Level", "Rarity", "Type", "Subtype",
            "Trait", "Costs", "Range", "Move", "Power", "HP",
@@ -24,6 +32,9 @@ RIGHT_SCROLL_PAD = 32
 # Current Deck card grid cell size (px)
 MID_CELL_W = 100
 MID_CELL_H = 160
+# max copies of one card number in a deck; cards titled as below are unlimited
+MAX_COPIES = 3
+UNLIMITED_TITLES = {"mercenary"}
 # thickness of the highlight frame around the selected row in Available Cards
 ROW_HILITE_PX = 6
 ROW_H = 80          # fixed pixel height of one row in the Available Cards list
@@ -143,6 +154,86 @@ THEME_PICK_FILE = os.path.join(THEMES_DIR, ".last_used")
 
 # Tabletop Simulator export data files (cards.txt / map.txt) live here
 TTS_DIR = os.path.join(BASE_DIR, "export to TTS")
+
+def app_dir():
+    """Folder the program lives in, for files the user keeps.
+
+    In a compiled one-file build, __file__ (and so BASE_DIR) points into a
+    temporary unpack folder, so use the executable's location instead.
+    """
+    if getattr(sys, "frozen", False):        # PyInstaller, cx_Freeze
+        exe = sys.executable
+    elif "__compiled__" in globals():        # Nuitka
+        exe = os.path.abspath(sys.argv[0])
+    else:                                    # plain .py script
+        return BASE_DIR
+    folder = os.path.dirname(exe)
+    if sys.platform == "darwin" and ".app/Contents/MacOS" in folder:
+        # save beside the .app bundle, not inside it
+        folder = os.path.dirname(folder.split(".app/Contents/MacOS")[0] + ".app")
+    return folder
+
+
+# default folder for the "Save Deck" and "Load Deck" buttons
+DECKS_DIR = os.path.join(app_dir(), "decks")
+
+
+def _windows_shell_folder(value_name, default_name):
+    """A Windows user folder, which OneDrive or the user may have moved."""
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            value, _ = winreg.QueryValueEx(key, value_name)
+        return os.path.expandvars(value)
+    except (ImportError, OSError):
+        return os.path.join(os.path.expanduser("~"), default_name)
+
+
+def _windows_documents_dir():
+    return _windows_shell_folder("Personal", "Documents")
+
+
+def desktop_dir():
+    """The user's Desktop folder, or the home folder if there isn't one."""
+    home = os.path.expanduser("~")
+    path = os.path.join(home, "Desktop")        # macOS, and the usual default
+    if sys.platform == "win32":
+        path = _windows_shell_folder("Desktop", "Desktop")
+    elif sys.platform != "darwin":
+        # Linux: the folder name may be translated (e.g. "Escritorio")
+        config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        try:
+            with open(os.path.join(config, "user-dirs.dirs"), encoding="utf-8") as fh:
+                for line in fh:
+                    key, sep, value = line.strip().partition("=")
+                    if sep and key == "XDG_DESKTOP_DIR":
+                        path = value.strip('"').replace("$HOME", home)
+        except (OSError, UnicodeError):
+            pass
+    return path if os.path.isdir(path) else home
+
+
+def tts_saved_objects_dir():
+    """Tabletop Simulator's Saved Objects folder, or None if TTS data isn't found."""
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        roots = [os.path.join(_windows_documents_dir(), "My Games", "Tabletop Simulator")]
+    elif sys.platform == "darwin":
+        roots = [os.path.join(home, "Library", "Tabletop Simulator")]
+    else:  # Linux: regular, Flatpak and Snap installs of Steam
+        roots = [os.path.join(home, *parts, ".local", "share", "Tabletop Simulator")
+                 for parts in ((), (".var", "app", "com.valvesoftware.Steam"),
+                               ("snap", "steam", "common"))]
+    for root in roots:
+        if os.path.isdir(root):
+            path = os.path.join(root, "Saves", "Saved Objects")
+            try:
+                os.makedirs(path, exist_ok=True)
+            except OSError:
+                return None
+            return path
+    return None
 
 
 def total_cost(text):
@@ -278,6 +369,12 @@ def _prewarm_thumbs(paths):
 
 
 # -------- data loading ----------------
+
+def _import_heavy():
+    global fitz, pd, np
+    import fitz            # PyMuPDF
+    import pandas as pd
+    import numpy as np
 
 def normalize_number(v):
     """Card numbers/levels come from Excel as floats/ints; keep them as clean strings."""
@@ -1011,6 +1108,7 @@ class App(tk.Tk):
             btn.configure(bg=c["button_bg"], fg=c["button_fg"],
                           activebackground=c["button_active_bg"],
                           activeforeground=c["button_fg"])
+        self._link_row.configure(bg=c["panel_bg"])
         self.preview_canvas.configure(bg=c["preview_bg"])
         if self.clear_btn is not None:
             self.clear_btn.configure(bg=c["clear_btn_bg"],
@@ -1076,6 +1174,21 @@ class App(tk.Tk):
                             activebackground=self._colors["button_active_bg"],
                             activeforeground=self._colors["button_fg"])
             btn.pack(fill="x", padx=12, pady=3)
+            self._left_buttons.append(btn)
+
+        # Join Discord and Credits share one row, split evenly
+        row = tk.Frame(parent, bg=self._colors["panel_bg"])
+        row.pack(fill="x", padx=12, pady=3)
+        self._link_row = row
+        for col, (text, cmd) in enumerate([("Join Discord", self.join_discord),
+                                           ("Credits", self.show_credits)]):
+            btn = tk.Button(row, text=text, command=cmd, height=1,
+                            bg=self._colors["button_bg"], fg=self._colors["button_fg"],
+                            activebackground=self._colors["button_active_bg"],
+                            activeforeground=self._colors["button_fg"])
+            btn.grid(row=0, column=col, sticky="ew",
+                     padx=(0, 3) if col == 0 else (3, 0))
+            row.grid_columnconfigure(col, weight=1, uniform="links")
             self._left_buttons.append(btn)
 
         # ---- preview: canvas-based area; the image is drawn inside the canvas,
@@ -1356,19 +1469,25 @@ class App(tk.Tk):
                                fill=colors["thumb_fallback_fg"],
                                font=self._fonts["thumb"], tags=tags)
 
-            # quantity badge under the thumbnail
-            tid = cv.create_text(cx, y0 + 2 + th + 4, anchor="n", text=f"x{qty}",
-                                 fill=colors["qty_fg"], font=self._fonts["val"],
-                                 tags=("carditem",))
-            bb = cv.bbox(tid)
-            if bb:
-                rid = cv.create_rectangle(bb[0] - 4, bb[1] - 1, bb[2] + 4, bb[3] + 1,
-                                          fill=colors["qty_bg"], outline="",
-                                          tags=("carditem",))
-                cv.tag_lower(rid, tid)
+            # quantity box with - / + buttons: one row, same height and colors
+            by = y0 + 2 + th + 14
+            cv.create_rectangle(cx - 19, by - 10, cx + 19, by + 10,
+                                fill=colors["qty_bg"], outline=colors["qty_fg"],
+                                tags=("carditem",))
+            cv.create_text(cx, by, text=f"x{qty}", fill=colors["qty_fg"],
+                           font=self._fonts["val"], tags=("carditem",))
+            self._draw_qty_button(cx - 34, by, "\u2212", f"minus{i}", True,
+                                  lambda e, n=num: self.remove_from_deck(n))
+            self._draw_qty_button(cx + 34, by, "+", f"plus{i}", self._can_add(num),
+                                  lambda e, n=num: self.add_to_deck(n))
 
-            cv.tag_bind(tag, "<Button-1>", lambda e, n=num: self.show_fullsize(n))
-            cv.tag_bind(tag, "<Button-3>", lambda e, n=num: self.remove_from_deck(n))
+            # left click: show in Card Preview; right click: full card art
+            cv.tag_bind(tag, "<Button-1>", lambda e, n=num: self._select_card(n))
+            full = lambda e, n=num: self.show_fullsize(n)
+            if sys.platform == "darwin":    # Mac right click / Control-click
+                cv.tag_bind(tag, "<Button-2>", full)
+                cv.tag_bind(tag, "<Control-Button-1>", full)
+            cv.tag_bind(tag, "<Button-3>", full)
             cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
             cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
 
@@ -1379,6 +1498,26 @@ class App(tk.Tk):
         self._update_mid_scrollbar()
         self.update_count()
         self._clamp_mid_scroll()
+
+    def _draw_qty_button(self, x, y, label, tag, enabled, command):
+        """Draw one small -/+ button on the deck canvas, centred on (x, y)."""
+        cv = self.mid_canvas
+        colors = self._colors
+        # a disabled button gets no click tag, so it has no bindings at all
+        tags = ("carditem", tag) if enabled else ("carditem",)
+        cv.create_rectangle(x - 11, y - 10, x + 11, y + 10, fill=colors["qty_bg"],
+                            outline=colors["qty_fg"], tags=tags)
+        # a disabled symbol is dimmed halfway toward the box color
+        fg = colors["qty_fg"]
+        if not enabled:
+            mix = zip(self.winfo_rgb(fg), self.winfo_rgb(colors["qty_bg"]))
+            fg = "#" + "".join(f"{(a + b) // 512:02x}" for a, b in mix)
+        cv.create_text(x, y, text=label, font=("Segoe UI", 11, "bold"),
+                       fill=fg, tags=tags)
+        if enabled:
+            cv.tag_bind(tag, "<Button-1>", command)
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
 
     # ---- right panel ------------------------------------------------------
     def build_right(self, parent):
@@ -1656,7 +1795,9 @@ class App(tk.Tk):
             if trait and (c.get("Trait", "") or "").strip().lower() != trait: continue
             if level and c.get("Level", "") != level: continue
             if volume and volume_for_card_number(num) != volume: continue
-            if q and q not in title.lower() and q not in num.lower(): continue
+            if q:
+                fields = [title, num] + [c.get(f"Ability{i}", "") for i in range(1, 6)]
+                if not any(q in f.lower() for f in fields): continue
             shown.append(c)
 
         # sort (stable "Default" leaves the album order untouched)
@@ -1715,9 +1856,25 @@ class App(tk.Tk):
             self._draw_row(shown[idx], idx, w)
 
     # ---- deck operations ------------------------------------------------------
+    def _copy_limit(self, num):
+        """Max copies allowed for a card number, or None if unlimited."""
+        for c in self.cards:
+            if c["CardNumber"] == num:
+                if c.get("CardTitle", "").strip().lower() in UNLIMITED_TITLES:
+                    return None
+                break
+        return MAX_COPIES
+
+    def _can_add(self, num):
+        limit = self._copy_limit(num)
+        return limit is None or self.deck.get(num, 0) < limit
+
     def add_to_deck(self, num):
-        self.deck[num] = self.deck.get(num, 0) + 1
         self.selected_num = num
+        if not self._can_add(num):
+            self.bell()          # already at the copy limit
+        else:
+            self.deck[num] = self.deck.get(num, 0) + 1
         self.refresh_middle()
         self.update_preview(num)
         self._apply_selection()
@@ -1777,11 +1934,28 @@ class App(tk.Tk):
         win.bind("<Escape>", lambda e: win.destroy())
         win._photo = show  # keep ref alive so it doesn't get garbage-collected
 
+    def join_discord(self):
+        try:
+            opened = webbrowser.open(DISCORD_URL)
+        except webbrowser.Error:
+            opened = False
+        if not opened:
+            messagebox.showinfo("Join Discord",
+                                f"Open this link in your browser:\n{DISCORD_URL}")
+
+    def show_credits(self):
+        messagebox.showinfo("Credits", CREDITS_TEXT)
+
     # ---- save / load / export ------------------------------------------------
     def save_deck(self):
         if not self.deck:
             return messagebox.showwarning("Empty", "Deck is empty.")
+        try:
+            os.makedirs(DECKS_DIR, exist_ok=True)
+        except OSError as e:
+            print(f"Warning: could not create the decks folder: {e}")
         f = filedialog.asksaveasfilename(defaultextension=".json",
+                                         initialdir=DECKS_DIR,
                                          initialfile="berserk_deck.json",
                                          filetypes=[("JSON", "*.json")])
         if not f:
@@ -1792,7 +1966,12 @@ class App(tk.Tk):
         messagebox.showinfo("Saved", f)
 
     def load_deck(self):
-        f = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
+        try:
+            os.makedirs(DECKS_DIR, exist_ok=True)
+        except OSError as e:
+            print(f"Warning: could not create the decks folder: {e}")
+        f = filedialog.askopenfilename(initialdir=DECKS_DIR,
+                                       filetypes=[("JSON", "*.json")])
         if not f:
             return
         try:
@@ -1812,8 +1991,18 @@ class App(tk.Tk):
                 messagebox.showwarning("Unknown cards",
                     "These card numbers are not in the data:\n" + ", ".join(unknown))
             deck = {n: q for n, q in deck.items() if n in valid}
+            trimmed = []
+            for n, q in deck.items():
+                limit = self._copy_limit(n)
+                if limit is not None and q > limit:
+                    deck[n] = limit
+                    trimmed.append(n)
             self.deck = deck
             self.refresh_middle()
+            if trimmed:
+                messagebox.showwarning("Copy limit",
+                    f"These cards were reduced to {MAX_COPIES} copies:\n"
+                    + ", ".join(trimmed))
         except Exception as e:
             messagebox.showerror("Load error", f"Could not load deck:\n{e}")
 
@@ -1832,6 +2021,7 @@ class App(tk.Tk):
         for num, title, qty in items:
             lines.append(f"{qty}x  #{num}  {title}")
         f = filedialog.asksaveasfilename(defaultextension=".txt",
+                                         initialdir=desktop_dir(),
                                          initialfile="decklist.txt",
                                          filetypes=[("Text", "*.txt")])
         if not f:
@@ -1862,6 +2052,7 @@ class App(tk.Tk):
             return messagebox.showerror("Error", f"TTS export failed:\n{e}")
         print(summary)
         f = filedialog.asksaveasfilename(defaultextension=".json",
+                                         initialdir=tts_saved_objects_dir(),
                                          initialfile="berserk_deck_tts.json",
                                          filetypes=[("JSON", "*.json")])
         if not f:
@@ -1873,72 +2064,159 @@ class App(tk.Tk):
             return messagebox.showerror("Error", f"Could not write the TTS file:\n{e}")
         messagebox.showinfo("Exported", f)
 
+# ---------------- splash screen ----------------
+
+class Splash(tk.Tk):
+    """Borderless loading window shown while the card data and art load."""
+
+    def __init__(self):
+        super().__init__()
+        self.overrideredirect(True)
+        bg, fg = "#1d1d1d", "#f0f0f0"
+        w, h = 420, 160
+        x = (self.winfo_screenwidth() - w) // 2
+        y = (self.winfo_screenheight() - h) // 2
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.configure(bg=bg)
+        tk.Label(self, text="Berserk TCG Deck Builder", bg=bg, fg=fg,
+                 font=("Segoe UI", 18, "bold")).pack(pady=(30, 8))
+        self.status = tk.Label(self, text="Starting...", bg=bg, fg=fg,
+                               font=("Segoe UI", 10))
+        self.status.pack()
+        self.bar = ttk.Progressbar(self, mode="indeterminate", length=320)
+        self.bar.pack(pady=(14, 0))
+        self.bar.start(12)
+        self.lift()
+        self.update()          # paint right away
+
+    def run(self, work):
+        """Run work(report) in a background thread, keeping the splash animated.
+
+        The thread never touches Tk: report() only stores the status text.
+        """
+        state = {"text": "Starting..."}
+
+        def report(text):
+            print(text)
+            state["text"] = text
+
+        def target():
+            try:
+                state["result"] = work(report)
+            except BaseException as e:
+                state["error"] = e
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+
+        def poll():
+            self.status.configure(text=state["text"])
+            if thread.is_alive():
+                self.after(100, poll)
+            else:
+                self.quit()
+
+        poll()
+        self.mainloop()
+        if "error" in state:
+            raise state["error"]
+        return state["result"]
+
+    def close(self):
+        self.bar.stop()
+        self.destroy()
+
+
 # ---------------- main --------------------
+
+def load_data(ods, report):
+    """Load the cards and their art. Returns (cards, art_map)."""
+    report("Starting up...")
+    _import_heavy()
+
+    report("Loading card data...")
+    cards = load_ods(ods)
+    print(f"Loaded {len(cards)} cards from {ods}")
+
+    # group cards by ODS sheet (volume), keeping their sorted order
+    sheets = {}
+    for c in cards:
+        sheets.setdefault(c["PageIndex"], []).append(c)
+
+    pdfs = []
+    for pattern in PDF_PATTERNS:
+        pdfs.extend(glob.glob(pattern))
+    pdfs = sorted(set(pdfs),
+                  key=lambda f: (volume_number(os.path.basename(f)) or 10**9))
+    print("PDFs found:", pdfs if pdfs else "NONE - art will be missing")
+
+    ods_abs = os.path.abspath(ods)
+    pdfs_abs = [os.path.abspath(p) for p in pdfs]
+
+    art_map = load_art_map(ods_abs, pdfs_abs)
+    if art_map is not None:
+        print(f"Using cached art ({len(art_map)} crops)")
+    else:
+        sheet_pdf = pair_sheets_with_pdfs(sheets, pdfs)
+
+        report("Preparing card art (this can take a few minutes)...")
+        _clear_cache(ART_CACHE)
+
+        art_by_sheet = {}
+        for sheet_idx, pdf in sheet_pdf.items():
+            report(f"Extracting art from {os.path.basename(pdf)}...")
+            files = extract_art_for_pdf(pdf, ART_CACHE, tag=f"s{sheet_idx}")
+            art_by_sheet[sheet_idx] = files
+            print(f"Sheet {sheet_idx} ({pdf}): "
+                  f"{len(files)} art crops for {len(sheets[sheet_idx])} cards")
+
+        print(f"Extracted {sum(len(v) for v in art_by_sheet.values())} art crops")
+
+        # assign art to cards WITHIN their volume
+        art_map = {}
+        for sheet_idx, sheet_cards in sheets.items():
+            files = art_by_sheet.get(sheet_idx, [])
+            for position, card in enumerate(sheet_cards):
+                if position < len(files):
+                    art_map[card["CardNumber"]] = files[position]
+                else:
+                    print(f"WARNING: no art for card {card['CardNumber']} "
+                          f"(sheet {sheet_idx}, position {position + 1}/{len(sheet_cards)})")
+
+        write_manifest(ods_abs, pdfs_abs, art_map)
+    return cards, art_map
+
 
 def main():
     import traceback
+    splash = None
     try:
+        splash = Splash()
         ods = sys.argv[1] if len(sys.argv) > 1 else ODS_PATH
         print("Looking for ODS:", ods)
         if not os.path.exists(ods):
             print("ODS NOT FOUND - try: python -m berserk_deck_builder \"path/to/file.ods\"")
+            splash.withdraw()          # don't cover the file dialog
             ods = filedialog.askopenfilename(filetypes=[("OpenDocument", "*.ods")])
             if not ods:
                 print("No ODS selected - exiting")
                 sys.exit(1)
-        cards = load_ods(ods)
-        print(f"Loaded {len(cards)} cards from {ods}")
+            splash.deiconify()
 
-        # group cards by ODS sheet (volume), keeping their sorted order
-        sheets = {}
-        for c in cards:
-            sheets.setdefault(c["PageIndex"], []).append(c)
+        cards, art_map = splash.run(lambda report: load_data(ods, report))
 
-        pdfs = []
-        for pattern in PDF_PATTERNS:
-            pdfs.extend(glob.glob(pattern))
-        pdfs = sorted(set(pdfs),
-                      key=lambda f: (volume_number(os.path.basename(f)) or 10**9))
-        print("PDFs found:", pdfs if pdfs else "NONE - art will be missing")
-
-        ods_abs = os.path.abspath(ods)
-        pdfs_abs = [os.path.abspath(p) for p in pdfs]
-
-        art_map = load_art_map(ods_abs, pdfs_abs)
-        if art_map is not None:
-            print(f"Using cached art ({len(art_map)} crops)")
-        else:
-            sheet_pdf = pair_sheets_with_pdfs(sheets, pdfs)
-
-            _clear_cache(ART_CACHE)
-
-            art_by_sheet = {}
-            for sheet_idx, pdf in sheet_pdf.items():
-                files = extract_art_for_pdf(pdf, ART_CACHE, tag=f"s{sheet_idx}")
-                art_by_sheet[sheet_idx] = files
-                print(f"Sheet {sheet_idx} ({pdf}): "
-                      f"{len(files)} art crops for {len(sheets[sheet_idx])} cards")
-
-            print(f"Extracted {sum(len(v) for v in art_by_sheet.values())} art crops")
-
-            # assign art to cards WITHIN their volume
-            art_map = {}
-            for sheet_idx, sheet_cards in sheets.items():
-                files = art_by_sheet.get(sheet_idx, [])
-                for position, card in enumerate(sheet_cards):
-                    if position < len(files):
-                        art_map[card["CardNumber"]] = files[position]
-                    else:
-                        print(f"WARNING: no art for card {card['CardNumber']} "
-                              f"(sheet {sheet_idx}, position {position + 1}/{len(sheet_cards)})")
-
-            write_manifest(ods_abs, pdfs_abs, art_map)
+        # the splash must be gone before the main window (a second Tk) is made
+        splash.close()
+        splash = None
+        gc.collect()      # free its Tk objects here, not later in another thread
 
         app = App(cards, art_map)
         app.mainloop()
     except Exception as e:
         traceback.print_exc()
         try:
+            if splash is not None:
+                splash.close()
             messagebox.showerror("Error", str(e))
         except Exception:
             pass
