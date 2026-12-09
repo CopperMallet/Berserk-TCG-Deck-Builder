@@ -32,7 +32,7 @@ python -m pip install Pillow PyMuPDF pandas numpy odfpy pyinstaller
 ```
 pyinstaller --onefile --windowed --noconfirm --clean -n Berserk --add-data "assets:assets" --add-data "icons:icons" --add-data "themes:themes" --add-data "export to TTS:export to TTS" --hidden-import fitz --hidden-import pandas --hidden-import numpy --hidden-import odfpy main.py
 ```
-download assets.zip from the [Releases page](https://github.com/CopperMallet/Berserk-TCG-Deck-Builder/releases/) and place them in the assets folder 
+download assets.zip from the [Releases page](https://github.com/CopperMallet/Berserk-TCG-Deck-Builder/releases/) unzip and place them in the assets folder 
 
 
 
