@@ -18,6 +18,16 @@ Installation
 build for windows 64 bit in available in the [Releases page](https://github.com/CopperMallet/Berserk-TCG-Deck-Builder/releases/)
 mac and linux builds coming soon 
 
+Links
+------------
+the mod:
+
+https://steamcommunity.com/sharedfiles/filedetails/?id=2666350489
+
+Join the discord:
+
+https://discord.com/invite/ex5sqFZXEP
+
 Build from source
 -----------------
 **Install python** 
