@@ -21,7 +21,9 @@ mac and linux builds coming soon
 Build from source
 -----------------
 **Install python** 
+
 https://www.python.org/downloads/
+
 **install dependencies**
 ```
 python -m pip install Pillow PyMuPDF pandas numpy odfpy pyinstaller
