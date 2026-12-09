@@ -1,0 +1,53 @@
+dev tools - folder documentation
+================================
+
+cards/
+  A folder containing 448 PNG images (e.g. 55300-846c9d.png). Each image is one cropped card
+  face extracted from a TTS (tabletop simulator / TTS object) sheet, named with the card ID
+  and GUID. These are the individual card images used for reading and logging card text.
+
+face/
+  A folder containing 27 PNG images (e.g. TTS-1-face.png). These are full-resolution
+  "face sheet" images downloaded from the FaceURL entries found in cards.txt, each holding a
+  5x4 grid of card faces. They are the source images from which the cards/ folder is cropped.
+
+all_cards.json
+  A large JSON file (~603 KB) containing a saved tabletop/TTS object state, with
+  "ObjectStates" including a "Deck" containing "ContainedObjects". Each object has a CardID
+  and GUID plus optional CustomDeck FaceURL overrides. It is the raw source used to generate
+  cards.txt.
+
+cards.txt
+  A plain-text file with one line per card, with columns: CardID | GUID | FaceURL | cell | row | col.
+  The cell/row/col values describe the position of the card (5 columns x 4 rows) inside the
+  face sheet image. It is generated from all_cards.json and is the input used by the other scripts.
+
+card_text_log.txt
+  A log of recognized text read from each card's bottom-left region, formatted as
+  "filename.png | text" (with empty text for failed reads). It is written by read card text.py
+  as the card text is processed.
+
+download face images.py
+  A Python script that parses cards.txt for unique FaceURL entries and downloads the referenced
+  face sheet images into the face/ folder. Duplicate filenames get numbered suffixes
+  (e.g. TTS-1-face-2.png) and existing files are skipped.
+
+extract card images.py
+  A Python script that reads cards.txt, opens each face sheet image in the face/ folder,
+  crops the correct grid cell for every card, and saves the individual cropped card images
+  into the cards/ folder.
+
+extract IDs from TTS object.py
+  A Python script that loads all_cards.json, walks the contained deck objects, resolves each
+  card's FaceURL (checking per-card and then global CustomDeck overrides), writes the
+  cards.txt table, and downloads the referenced face sheet images (into face/ subfolders per card).
+
+read card text.py
+  A Python script that sends each cropped card image from the cards/ folder to a local
+  vision model (Inkling-2-Mini via an LMStudio-style OpenAI endpoint), asks it to read the
+  text in the bottom-left of the card, retries failures, and logs results to card_text_log.txt.
+
+(Note: cards/ and face/ also contain image files; the exact set of files and their count
+  is not listed here to keep this documentation brief.)
+
+this document was auto generated
