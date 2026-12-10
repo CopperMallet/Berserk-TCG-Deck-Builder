@@ -15,8 +15,7 @@ Features
 
 Installation 
 --------------
-build for windows 64 bit in available in the [Releases page](https://github.com/CopperMallet/Berserk-TCG-Deck-Builder/releases/)
-mac and linux builds coming soon 
+build for windows 64 bit and mac 64 in available in the [Releases page](https://github.com/CopperMallet/Berserk-TCG-Deck-Builder/releases/)
 
 Links
 ------------
